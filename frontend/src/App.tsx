@@ -80,6 +80,24 @@ const clientSideAnalyze = (prompt: string): ClientAnalysisResult => {
     };
   }
 
+  // 2. Financial / Stock Market / Share Price Analysis
+  if (['stock', 'share', 'falling', 'rising', 'crash', 'market', 'invest', 'financial', 'financel', 'jio', 'nifty', 'sensex', 'crypto', 'valuation'].some((k) => normalized.includes(k))) {
+    return {
+      taskType: 'financial-analysis',
+      risk: 'high',
+      assumptions: [
+        'You are looking for recent market catalysts as well as fundamental drivers',
+        'Analysis is constrained to publicly available data (live intraday prices require verification)',
+        'Insights are for informational research rather than personalized financial advice',
+      ],
+      missingContext: [
+        "Which timeframe are you analyzing (today's drop, past 30 days, or 1-year trend)?",
+        'Are you evaluating this as a short-term trader or long-term investor?',
+        'Do you want focus on company fundamentals/earnings, regulatory news, or broader market sentiment?',
+      ],
+    };
+  }
+
   // 2. Manager Email / Annual Performance Report
   if (['email', 'manager', 'annual report', 'performance', 'team performance', 'review'].some((k) => normalized.includes(k))) {
     return {
@@ -429,15 +447,22 @@ function App() {
       setLoadingStepText('Synthesizing critical context gaps...');
       await sleep(400);
 
-      // Map assumptions and context gaps to state
-      const initialAssumptions = analysis.assumptions.map((text: string) => ({
+      // Map assumptions and context gaps to state (enrich if backend returned empty arrays)
+      const fallbackAnalysis = clientSideAnalyze(promptToSubmit);
+      const rawAssumptions =
+        analysis.assumptions && analysis.assumptions.length > 0
+          ? analysis.assumptions
+          : fallbackAnalysis.assumptions;
+      const rawGaps = analysis.missingContextGaps || analysis.missingContext || [];
+      const finalGaps = rawGaps.length > 0 ? rawGaps : fallbackAnalysis.missingContext;
+
+      const initialAssumptions = rawAssumptions.map((text: string) => ({
         id: Math.random().toString(36).substr(2, 9),
         text,
         status: 'pending' as const,
       }));
 
-      const initialGaps = analysis.missingContextGaps || analysis.missingContext || [];
-      const mappedGaps = initialGaps.map((question: string) => ({
+      const mappedGaps = finalGaps.map((question: string) => ({
         id: Math.random().toString(36).substr(2, 9),
         question,
         userInput: '',
@@ -595,74 +620,160 @@ function App() {
     finalizeSessionWithResponse(aiMessage, currentMessages);
   };
 
-  // Custom Inline Markdown Renderer (Bullet formatters, Headings, Bolding)
-  const renderMessageContent = (content: string) => {
-    const lines = content.split('\n');
-    return lines.map((line, idx) => {
-      const trimmed = line.trim();
-      
-      // Parse headings
-      if (trimmed.startsWith('### ')) {
-        const parts = trimmed.substring(4).split(/(\*\*.*?\*\*)/g);
-        const parsedText = parts.map((part, partIdx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={partIdx} className="font-bold text-[#1a1a1a]">{part.slice(2, -2)}</strong>;
-          }
-          return part;
-        });
-        return <h4 key={idx} className="text-[14px] font-semibold text-[#1a1a1a] mt-4 mb-1.5">{parsedText}</h4>;
+  // Helper to parse inline bold (**text**), italic (*text*), and code (`text`)
+  const parseInlineMarkdown = (text: string) => {
+    const tokens = text.split(/(\*\*.*?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g);
+    return tokens.map((token, idx) => {
+      if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+        return <strong key={idx} className="font-semibold text-[#1a1a1a]">{token.slice(2, -2)}</strong>;
       }
-      
-      if (trimmed.startsWith('## ')) {
-        const parts = trimmed.substring(3).split(/(\*\*.*?\*\*)/g);
-        const parsedText = parts.map((part, partIdx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={partIdx} className="font-bold text-[#1a1a1a]">{part.slice(2, -2)}</strong>;
-          }
-          return part;
-        });
-        return <h3 key={idx} className="text-[16px] font-semibold text-[#1a1a1a] mt-5 mb-2">{parsedText}</h3>;
+      if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+        return <em key={idx} className="italic text-[#666]">{token.slice(1, -1)}</em>;
       }
-      
-      if (trimmed.startsWith('# ')) {
-        const parts = trimmed.substring(2).split(/(\*\*.*?\*\*)/g);
-        const parsedText = parts.map((part, partIdx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={partIdx} className="font-bold text-[#1a1a1a]">{part.slice(2, -2)}</strong>;
-          }
-          return part;
-        });
-        return <h2 key={idx} className="text-[18px] font-bold text-[#1a1a1a] mt-6 mb-2.5">{parsedText}</h2>;
-      }
-
-      // Check if it's a bullet point
-      const isBullet = trimmed.startsWith('* ') || trimmed.startsWith('- ');
-      const displayLine = isBullet ? trimmed.substring(2) : line;
-
-      // Parse bold text
-      const parts = displayLine.split(/(\*\*.*?\*\*)/g);
-      const parsedText = parts.map((part, partIdx) => {
-        if (part.startsWith('**') && part.endsWith('**')) {
-          return <strong key={partIdx} className="font-semibold text-[#1a1a1a]">{part.slice(2, -2)}</strong>;
-        }
-        return part;
-      });
-
-      if (isBullet) {
+      if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
         return (
-          <div key={idx} className="flex items-start gap-2.5 ml-3 mb-1 text-[13px] text-[#555] leading-relaxed">
-            <span className="text-[#10a37f] mt-[7px] text-[6px] leading-none shrink-0">●</span>
-            <span className="flex-1">{parsedText}</span>
-          </div>
+          <code key={idx} className="px-1.5 py-0.5 bg-[#f4f4f5] text-[#1a1a1a] rounded text-[12px] font-mono">
+            {token.slice(1, -1)}
+          </code>
         );
       }
+      return token;
+    });
+  };
 
-      return (
-        <div key={idx} className="min-h-[1.2em] mb-1.5 text-[13px] text-[#555] leading-[1.7]">
-          {parsedText}
+  // Custom Markdown Renderer (Headings, Lists, Tables, Dividers, Inline styles)
+  const renderMessageContent = (content: string) => {
+    const lines = content.split('\n');
+    const elements: React.ReactNode[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      // Horizontal Rule
+      if (trimmed === '---' || trimmed === '***') {
+        elements.push(<hr key={`hr-${i}`} className="my-3.5 border-t border-[#efefef]" />);
+        i++;
+        continue;
+      }
+
+      // Markdown Table Block
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        const tableLines: string[] = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          tableLines.push(lines[i].trim());
+          i++;
+        }
+
+        const parsedRows = tableLines
+          .filter((row) => !/^\|[\s\-:|]+\|$/.test(row))
+          .map((row) =>
+            row
+              .slice(1, row.endsWith('|') ? -1 : undefined)
+              .split('|')
+              .map((cell) => cell.trim())
+          );
+
+        if (parsedRows.length > 0) {
+          const [headerRow, ...bodyRows] = parsedRows;
+          elements.push(
+            <div key={`table-${i}`} className="my-3 overflow-x-auto rounded-xl border border-[#ececec]">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead>
+                  <tr className="bg-[#f8f9fa] border-b border-[#ececec]">
+                    {headerRow.map((cell, cIdx) => (
+                      <th key={cIdx} className="px-3.5 py-2.5 font-semibold text-[#1a1a1a]">
+                        {parseInlineMarkdown(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {bodyRows.map((row, rIdx) => (
+                    <tr key={rIdx} className="border-b last:border-b-0 border-[#f2f2f2] hover:bg-[#fafafa]">
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="px-3.5 py-2.5 text-[#555] align-top leading-relaxed">
+                          {parseInlineMarkdown(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+          continue;
+        }
+      }
+
+      // Headings
+      if (trimmed.startsWith('### ')) {
+        elements.push(
+          <h4 key={i} className="text-[14px] font-semibold text-[#1a1a1a] mt-4 mb-1.5">
+            {parseInlineMarkdown(trimmed.substring(4))}
+          </h4>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('## ')) {
+        elements.push(
+          <h3 key={i} className="text-[16px] font-semibold text-[#1a1a1a] mt-5 mb-2">
+            {parseInlineMarkdown(trimmed.substring(3))}
+          </h3>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('# ')) {
+        elements.push(
+          <h2 key={i} className="text-[18px] font-bold text-[#1a1a1a] mt-6 mb-2.5">
+            {parseInlineMarkdown(trimmed.substring(2))}
+          </h2>
+        );
+        i++;
+        continue;
+      }
+
+      // Bullet point
+      if (trimmed.startsWith('* ') || trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+        const bulletText = trimmed.startsWith('• ') ? trimmed.substring(2) : trimmed.substring(2);
+        elements.push(
+          <div key={i} className="flex items-start gap-2.5 ml-3 mb-1 text-[13px] text-[#555] leading-relaxed">
+            <span className="text-[#10a37f] mt-[7px] text-[6px] leading-none shrink-0">●</span>
+            <span className="flex-1">{parseInlineMarkdown(bulletText)}</span>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Numbered list item
+      const numberedMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
+      if (numberedMatch) {
+        elements.push(
+          <div key={i} className="flex items-start gap-2 ml-2 mb-1.5 text-[13px] text-[#555] leading-relaxed">
+            <span className="text-[#1a1a1a] font-semibold text-[12px] mt-[1px] shrink-0">{numberedMatch[1]}.</span>
+            <span className="flex-1">{parseInlineMarkdown(numberedMatch[2])}</span>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Standard paragraph / blank line
+      elements.push(
+        <div key={i} className={trimmed === '' ? 'h-2' : 'mb-1.5 text-[13px] text-[#555] leading-[1.7]'}>
+          {parseInlineMarkdown(line)}
         </div>
       );
-    });
+      i++;
+    }
+
+    return elements;
   };
 
   // Quick prompt suggestions data

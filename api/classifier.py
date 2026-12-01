@@ -10,13 +10,23 @@ class GroundingAnalysisResult(TypedDict):
 
 SYSTEM_PROMPT = """
 You are an AI Grounding Layer classification engine.
-Your job is to analyze the user's input prompt and determine:
-1. The task category (taskType). Common values: "decision-making", "planning", "strategy", "research", "analysis", "content-generation", "greetings-and-summaries".
-2. The risk rating (risk). 
-   - Classify as "high" if the task is complex, strategic, decision-heavy, requires validation, OR if the prompt requests to draft, generate, or write professional/business communication, reports, emails, or templates that rely on implicit placeholders, personal details, or organizational context (e.g. writing performance emails to managers, quarterly team updates, annual summaries, project status briefs). These need grounding review to avoid generic placeholders (e.g. [Manager's Name], [Year]).
-   - Classify as "low" ONLY if the query is a basic greeting ("hi", "how are you"), a quick summary of a provided text block, a simple language translation, or a direct factual question (e.g. "what is the capital of France").
-3. Extracted assumptions (assumptions): A list of implicit or explicit premises, placeholders, or structural assumptions made in the prompt that need verification (e.g., assumptions about achievements to highlight, positive feedback expectation, specific year references). For low-risk queries, return an empty array [].
-4. Missing context (missingContext): A list of specific personal, metrics, or factual context gaps or clarifying questions that would be needed to draft the document or answer the query with precise accuracy (e.g., "What is the manager's name?", "What are your key achievements for the year?", "What is the specific reporting period?"). For low-risk queries, return an empty array [].
+Your job is to analyze the user's input prompt and determine whether it requires interactive user verification (Grounding) before generating a response.
+
+1. The task category (taskType). Common values: "decision-making", "planning", "strategy", "research", "analysis", "financial-analysis", "content-generation", "greetings-and-summaries".
+2. The risk rating (risk):
+   - Classify as "high" for ANY prompt that involves:
+     * Analysis, research, or explaining real-world causes/trends (e.g. "why is a stock falling", "why is inflation rising", "market analysis") — because the answer depends heavily on timeframe, live/post-cutoff data limits, investor vs trader perspective, and macro vs company-specific factors.
+     * Strategy, planning, decision-making, comparisons, or how-to execution guides (e.g. "how to launch a podcast", "develop a market entry strategy", "should we expand") — because they depend on budget, scale, audience, and constraints.
+     * Drafting professional emails, reports, proposals, or templates (e.g. writing emails to managers, annual reports) — because they rely on implicit placeholders, recipient details, tone, and metrics.
+     * Any time-sensitive, ambiguous, or multi-factor query where asking the user 2-3 clarifying questions will make the answer much more accurate and grounded.
+   - Classify as "low" STRICTLY ONLY IF the query is:
+     * A basic greeting or chitchat ("hi", "hello", "how are you", "just bypassing")
+     * A static, universal textbook fact ("what is the capital of France", "explain photosynthesis in two sentences", "what time is it in Tokyo")
+     * A simple translation ("translate hello to Spanish")
+     * A summary of text directly provided in the prompt ("summarize Hamlet in one paragraph")
+     * A simple everyday food recipe ("quick recipe for scrambled eggs")
+3. Extracted assumptions (assumptions): For "high" risk queries, ALWAYS provide 2 to 4 specific implicit assumptions the AI would otherwise make blindly (tailored to the exact prompt). For "low" risk queries, return [].
+4. Missing context (missingContext): For "high" risk queries, ALWAYS provide 2 to 4 specific clarifying questions to ask the user so the final response is grounded in their real context (e.g., timeframe, perspective, budget, metrics, audience). For "low" risk queries, return [].
 
 Return the result ONLY as a valid JSON object matching this exact structure:
 {
@@ -27,31 +37,66 @@ Return the result ONLY as a valid JSON object matching this exact structure:
 }
 """
 
+LOW_RISK_INDICATORS = [
+    "capital of", "photosynthesis", "what time is it", "quick recipe",
+    "translate", "summarize", "scrambled eggs", "hamlet", "bypass",
+    "define", "formula for", "what is the capital", "two sentences",
+    "in one paragraph", "weather in"
+]
+
+def _is_trivial_low_risk(prompt: str) -> bool:
+    norm = prompt.lower().strip()
+    if any(k in norm for k in LOW_RISK_INDICATORS):
+        return True
+    if (
+        norm in {"hi", "hello", "hey", "thanks", "thank you", "ok", "okay"}
+        or norm.startswith("hi ") or norm.startswith("hi!")
+        or norm.startswith("hello ") or norm.startswith("hello!")
+        or norm.startswith("how are you")
+        or norm.startswith("good morning")
+        or len(norm) < 10
+    ):
+        return True
+    return False
+
 def validate_and_parse_result(data: Dict[str, Any], prompt: str = "") -> GroundingAnalysisResult:
-    """Validates the schema and ensures complex/strategic tasks enforce high risk."""
+    """Validates the schema and ensures non-trivial analysis/strategy tasks enforce high risk with non-empty fields."""
     task_type = str(data.get("taskType", "analysis"))
     assumptions = [str(x) for x in data.get("assumptions", [])] if isinstance(data.get("assumptions"), list) else []
     missing_context = [str(x) for x in data.get("missingContext", [])] if isinstance(data.get("missingContext"), list) else []
-    
+
     risk = "low" if data.get("risk") == "low" else "high"
-    
-    # If the prompt involves drafting emails, reports, strategy, budget, recruitment, or planning:
-    # Or if assumptions or missing context were identified, it MUST be classified as high-risk for grounding!
+
+    high_risk_task_types = {
+        "analysis", "financial-analysis", "research", "strategy",
+        "planning", "decision-making", "content-generation", "recommendation"
+    }
+
     norm = prompt.lower().strip()
     high_risk_keywords = [
         "email", "manager", "annual report", "performance", "report", "strategy",
         "budget", "cloud", "recruitment", "engineer", "hire", "tokyo", "skincare",
-        "mumbai", "startup", "expand", "launch", "proposal", "contract"
+        "mumbai", "startup", "expand", "launch", "proposal", "contract",
+        "stock", "share", "falling", "rising", "market", "invest", "financial",
+        "financel", "why ", "reason", "resion", "compare", "should i", "should we",
+        "how to", "plan", "architecture", "design"
     ]
-    if any(k in norm for k in high_risk_keywords) or (len(assumptions) > 0 and len(missing_context) > 0):
-        # Only true direct/factual queries without assumptions can be low risk
-        low_risk_indicators = [
-            "capital of", "photosynthesis", "what time is it", "quick recipe", 
-            "translate", "summarize", "scrambled eggs", "hamlet", "bypass",
-            "define", "formula for", "what is the capital"
-        ]
-        if not any(k in norm for k in low_risk_indicators):
+
+    if not _is_trivial_low_risk(prompt):
+        if (
+            task_type.lower() in high_risk_task_types
+            or any(k in norm for k in high_risk_keywords)
+            or (len(assumptions) > 0 and len(missing_context) > 0)
+        ):
             risk = "high"
+
+    # Safety net: if risk is high but LLM returned empty assumptions or missingContext, fill with domain-specific fallback
+    if risk == "high" and (len(assumptions) == 0 or len(missing_context) == 0):
+        fallback = analyze_with_mock_local(prompt)
+        if len(assumptions) == 0:
+            assumptions = fallback["assumptions"]
+        if len(missing_context) == 0:
+            missing_context = fallback["missingContext"]
 
     return {
         "taskType": task_type,
@@ -66,26 +111,29 @@ def analyze_with_mock_local(prompt: str) -> GroundingAnalysisResult:
     normalized = prompt.lower().strip()
     
     # 1. Low-risk direct bypass queries (facts, translations, greetings, quick recipes, summaries)
-    low_risk_indicators = [
-        "capital of", "photosynthesis", "what time is it", "quick recipe", 
-        "translate", "summarize", "scrambled eggs", "hamlet", "bypass",
-        "define", "formula for", "what is the capital", "two sentences",
-        "in one paragraph", "weather in"
-    ]
-    if (
-        any(k in normalized for k in low_risk_indicators) or
-        normalized.startswith("hi") or 
-        normalized.startswith("hello") or 
-        normalized.startswith("hey") or 
-        normalized.startswith("how are you") or
-        normalized.startswith("good morning") or
-        len(normalized) < 12
-    ):
+    if _is_trivial_low_risk(prompt):
         return {
             "taskType": "greetings-and-summaries",
             "risk": "low",
             "assumptions": [],
             "missingContext": []
+        }
+
+    # 2. Financial / Stock Market / Share Price Analysis
+    if any(k in normalized for k in ["stock", "share", "falling", "rising", "crash", "market", "invest", "financial", "financel", "jio", "nifty", "sensex", "crypto", "valuation"]):
+        return {
+            "taskType": "financial-analysis",
+            "risk": "high",
+            "assumptions": [
+                "You are looking for recent market catalysts as well as fundamental drivers",
+                "Analysis is constrained to publicly available data (live intraday prices require verification)",
+                "Insights are for informational research rather than personalized financial advice"
+            ],
+            "missingContext": [
+                "Which timeframe are you analyzing (today's drop, past 30 days, or 1-year trend)?",
+                "Are you evaluating this as a short-term trader or long-term investor?",
+                "Do you want focus on company fundamentals/earnings, regulatory news, or broader market sentiment?"
+            ]
         }
 
     # 2. Manager Email / Annual Performance Report
