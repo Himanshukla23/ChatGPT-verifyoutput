@@ -25,8 +25,8 @@ Your job is to analyze the user's input prompt and determine whether it requires
      * A simple translation ("translate hello to Spanish")
      * A summary of text directly provided in the prompt ("summarize Hamlet in one paragraph")
      * A simple everyday food recipe ("quick recipe for scrambled eggs")
-3. Extracted assumptions (assumptions): For "high" risk queries, ALWAYS provide 2 to 4 specific implicit assumptions the AI would otherwise make blindly (tailored to the exact prompt). For "low" risk queries, return [].
-4. Missing context (missingContext): For "high" risk queries, ALWAYS provide 2 to 4 specific clarifying questions to ask the user so the final response is grounded in their real context (e.g., timeframe, perspective, budget, metrics, audience). For "low" risk queries, return [].
+3. Extracted assumptions (assumptions): Provide 2 to 4 specific implicit assumptions the AI would otherwise make blindly (tailored to the exact prompt). Always populate this for every non-greeting query. Only return [] for pure greetings or static 1-line trivia.
+4. Missing context (missingContext): Provide 2 to 4 specific clarifying questions to ask the user so the final response is grounded in their real context (e.g., timeframe, perspective, budget, goals, audience, constraints). Always populate this for every non-greeting query. Only return [] for pure greetings or static 1-line trivia.
 
 Return the result ONLY as a valid JSON object matching this exact structure:
 {
@@ -39,19 +39,21 @@ Return the result ONLY as a valid JSON object matching this exact structure:
 
 LOW_RISK_INDICATORS = [
     "capital of", "photosynthesis", "what time is it", "quick recipe",
-    "translate", "summarize", "scrambled eggs", "hamlet", "bypass",
-    "define", "formula for", "what is the capital", "two sentences",
-    "in one paragraph", "weather in"
+    "scrambled eggs", "hamlet in one paragraph", "bypass",
+    "formula for", "what is the capital", "two sentences",
+    "translate 'hello", "translate \"hello"
 ]
 
 def _is_trivial_low_risk(prompt: str) -> bool:
     norm = prompt.lower().strip()
     if any(k in norm for k in LOW_RISK_INDICATORS):
         return True
+    if norm.startswith("translate ") and len(norm) < 60:
+        return True
     if (
-        norm in {"hi", "hello", "hey", "thanks", "thank you", "ok", "okay"}
-        or norm.startswith("hi ") or norm.startswith("hi!")
-        or norm.startswith("hello ") or norm.startswith("hello!")
+        norm in {"hi", "hello", "hey", "thanks", "thank you", "ok", "okay", "hii", "hlo"}
+        or norm.startswith("hi ") or norm.startswith("hi!") or norm.startswith("hi,")
+        or norm.startswith("hello ") or norm.startswith("hello!") or norm.startswith("hello,")
         or norm.startswith("how are you")
         or norm.startswith("good morning")
         or len(norm) < 10
@@ -60,34 +62,21 @@ def _is_trivial_low_risk(prompt: str) -> bool:
     return False
 
 def validate_and_parse_result(data: Dict[str, Any], prompt: str = "") -> GroundingAnalysisResult:
-    """Validates the schema and ensures non-trivial analysis/strategy tasks enforce high risk with non-empty fields."""
+    """Validates the schema and ensures any non-trivial query triggers grounding with non-empty fields."""
     task_type = str(data.get("taskType", "analysis"))
     assumptions = [str(x) for x in data.get("assumptions", [])] if isinstance(data.get("assumptions"), list) else []
     missing_context = [str(x) for x in data.get("missingContext", [])] if isinstance(data.get("missingContext"), list) else []
 
     risk = "low" if data.get("risk") == "low" else "high"
 
-    high_risk_task_types = {
-        "analysis", "financial-analysis", "research", "strategy",
-        "planning", "decision-making", "content-generation", "recommendation"
-    }
-
-    norm = prompt.lower().strip()
-    high_risk_keywords = [
-        "email", "manager", "annual report", "performance", "report", "strategy",
-        "budget", "cloud", "recruitment", "engineer", "hire", "tokyo", "skincare",
-        "mumbai", "startup", "expand", "launch", "proposal", "contract",
-        "stock", "share", "falling", "rising", "market", "invest", "financial",
-        "financel", "why ", "reason", "resion", "compare", "should i", "should we",
-        "how to", "plan", "architecture", "design"
-    ]
-
-    if not _is_trivial_low_risk(prompt):
-        if (
-            task_type.lower() in high_risk_task_types
-            or any(k in norm for k in high_risk_keywords)
-            or (len(assumptions) > 0 and len(missing_context) > 0)
-        ):
+    if _is_trivial_low_risk(prompt):
+        risk = "low"
+        assumptions = []
+        missing_context = []
+    else:
+        # Any non-trivial prompt (custom questions, explanations, planning, analysis, coding, writing, etc.)
+        # should activate the Grounding Layer unless it is purely a basic greeting/chitchat.
+        if task_type.lower() not in {"greeting", "chitchat"} or len(prompt.strip()) >= 15:
             risk = "high"
 
     # Safety net: if risk is high but LLM returned empty assumptions or missingContext, fill with domain-specific fallback
@@ -222,25 +211,56 @@ def analyze_with_mock_local(prompt: str) -> GroundingAnalysisResult:
         }
 
     # 7. Dynamic High-Risk Topic-Specific Fallback for Any Arbitrary Query
-    # Extract salient subject matter keywords to produce unique, question-tailored assumptions
     import re
     words = [w for w in re.sub(r'[^a-zA-Z0-9\s]', '', prompt).split() if len(w) > 2]
-    stop_words = {'the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help'}
+    stop_words = {'the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'why', 'who', 'where', 'when', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help', 'explain', 'some', 'need'}
     keywords = [w for w in words if w.lower() not in stop_words]
-    topic_summary = " ".join(keywords[:4]) if keywords else "this project"
+    topic_summary = " ".join(keywords[:4]) if keywords else "this topic"
+
+    if any(k in normalized for k in ["code", "script", "api", "bug", "react", "python", "app", "software", "database", "sql", "error"]):
+        return {
+            "taskType": "analysis",
+            "risk": "high",
+            "assumptions": [
+                f"You want production-ready implementation guidance for {topic_summary}",
+                f"Standard modern dependencies and best practices apply to {topic_summary}",
+                "No legacy compatibility restrictions block standard patterns"
+            ],
+            "missingContext": [
+                f"What tech stack, framework version, or runtime are you using for {topic_summary}?",
+                "What specific constraints (performance, auth, scale) apply?",
+                "Do you want a minimal working snippet or full architecture?"
+            ]
+        }
+
+    if any(k in normalized for k in ["why", "explain", "tell me", "what is", "what are", "compare", "pros and cons", "difference", "reason", "resion", "about"]):
+        return {
+            "taskType": "research",
+            "risk": "high",
+            "assumptions": [
+                f"You are looking for a structured, balanced breakdown of {topic_summary}",
+                f"Current real-world factors and recent context should be highlighted for {topic_summary}",
+                "A clear executive overview with practical takeaways is preferred over raw theory"
+            ],
+            "missingContext": [
+                f"What depth level do you prefer for {topic_summary} (beginner overview vs expert deep-dive)?",
+                f"Which specific angle or timeframe matters most for {topic_summary}?",
+                "Are you applying this to a real decision or general research?"
+            ]
+        }
 
     return {
         "taskType": "strategy",
         "risk": "high",
         "assumptions": [
-            f"Organizational alignment and baseline capabilities exist for {topic_summary}",
-            f"Execution parameters will follow industry standards for {topic_summary}",
-            "Sufficient technical and operational bandwidth is allocated to support execution"
+            f"Baseline resources and capabilities exist to pursue {topic_summary}",
+            f"Recommendations should follow practical industry standards for {topic_summary}",
+            "Execution should prioritize measurable, high-leverage outcomes"
         ],
         "missingContext": [
-            f"What is your target budget or capital constraint for {topic_summary}?",
-            f"What specific KPIs or deliverables define success for {topic_summary}?",
-            "What is your primary milestone or delivery timeline?"
+            f"What are your main goals or success criteria for {topic_summary}?",
+            f"What key constraints (budget, time, or resources) apply to {topic_summary}?",
+            "Who is the target audience or primary stakeholder?"
         ]
     }
 

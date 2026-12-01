@@ -52,26 +52,36 @@ interface ClientAnalysisResult {
   missingContext: string[];
 }
 
+const isTrivialLowRiskPrompt = (prompt: string): boolean => {
+  const normalized = prompt.toLowerCase().trim();
+  const lowRiskIndicators = [
+    'capital of', 'photosynthesis', 'what time is it', 'quick recipe',
+    'scrambled eggs', 'hamlet in one paragraph', 'bypass',
+    'formula for', 'what is the capital', 'two sentences',
+    "translate 'hello", 'translate "hello'
+  ];
+  if (lowRiskIndicators.some((k) => normalized.includes(k))) {
+    return true;
+  }
+  if (normalized.startsWith('translate ') && normalized.length < 60) {
+    return true;
+  }
+  return (
+    ['hi', 'hello', 'hey', 'thanks', 'thank you', 'ok', 'okay', 'hii', 'hlo'].includes(normalized) ||
+    normalized.startsWith('hi ') || normalized.startsWith('hi!') || normalized.startsWith('hi,') ||
+    normalized.startsWith('hello ') || normalized.startsWith('hello!') || normalized.startsWith('hello,') ||
+    normalized.startsWith('how are you') ||
+    normalized.startsWith('good morning') ||
+    normalized.length < 10
+  );
+};
+
 // Client-side fallback classification engine
 const clientSideAnalyze = (prompt: string): ClientAnalysisResult => {
   const normalized = prompt.toLowerCase().trim();
 
   // 1. Low-risk direct bypass queries
-  const lowRiskIndicators = [
-    'capital of', 'photosynthesis', 'what time is it', 'quick recipe',
-    'translate', 'summarize', 'scrambled eggs', 'hamlet', 'bypass',
-    'define', 'formula for', 'what is the capital', 'two sentences',
-    'in one paragraph', 'weather in'
-  ];
-  if (
-    lowRiskIndicators.some((k) => normalized.includes(k)) ||
-    normalized.startsWith('hi') ||
-    normalized.startsWith('hello') ||
-    normalized.startsWith('hey') ||
-    normalized.startsWith('how are you') ||
-    normalized.startsWith('good morning') ||
-    normalized.length < 12
-  ) {
+  if (isTrivialLowRiskPrompt(prompt)) {
     return {
       taskType: 'greetings-and-summaries',
       risk: 'low',
@@ -193,22 +203,56 @@ const clientSideAnalyze = (prompt: string): ClientAnalysisResult => {
     .replace(/[^a-zA-Z0-9\s]/g, '')
     .split(/\s+/)
     .filter((w) => w.length > 2);
-  const stopWords = new Set(['the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help', 'some', 'need']);
+  const stopWords = new Set(['the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'why', 'who', 'where', 'when', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help', 'explain', 'some', 'need']);
   const keywords = words.filter((w) => !stopWords.has(w.toLowerCase()));
-  const topic = keywords.slice(0, 4).join(' ') || 'the requested objective';
+  const topic = keywords.slice(0, 4).join(' ') || 'this topic';
+
+  if (['code', 'script', 'api', 'bug', 'react', 'python', 'app', 'software', 'database', 'sql', 'error'].some((k) => normalized.includes(k))) {
+    return {
+      taskType: 'analysis',
+      risk: 'high',
+      assumptions: [
+        `You want production-ready implementation guidance for ${topic}`,
+        `Standard modern dependencies and best practices apply to ${topic}`,
+        'No legacy compatibility restrictions block standard patterns',
+      ],
+      missingContext: [
+        `What tech stack, framework version, or runtime are you using for ${topic}?`,
+        'What specific constraints (performance, auth, scale) apply?',
+        'Do you want a minimal working snippet or full architecture?',
+      ],
+    };
+  }
+
+  if (['why', 'explain', 'tell me', 'what is', 'what are', 'compare', 'pros and cons', 'difference', 'reason', 'resion', 'about'].some((k) => normalized.includes(k))) {
+    return {
+      taskType: 'research',
+      risk: 'high',
+      assumptions: [
+        `You are looking for a structured, balanced breakdown of ${topic}`,
+        `Current real-world factors and recent context should be highlighted for ${topic}`,
+        'A clear executive overview with practical takeaways is preferred over raw theory',
+      ],
+      missingContext: [
+        `What depth level do you prefer for ${topic} (beginner overview vs expert deep-dive)?`,
+        `Which specific angle or timeframe matters most for ${topic}?`,
+        'Are you applying this to a real decision or general research?',
+      ],
+    };
+  }
 
   return {
     taskType: 'strategy',
     risk: 'high',
     assumptions: [
-      `Organizational alignment and baseline capabilities exist for ${topic}`,
-      `Execution parameters will follow industry standards for ${topic}`,
-      'Sufficient technical and operational bandwidth is allocated to support execution',
+      `Baseline resources and capabilities exist to pursue ${topic}`,
+      `Recommendations should follow practical industry standards for ${topic}`,
+      'Execution should prioritize measurable, high-leverage outcomes',
     ],
     missingContext: [
-      `What is your target budget or capital constraint for ${topic}?`,
-      `What specific KPIs or deliverables define success for ${topic}?`,
-      'What is your primary milestone or delivery timeline?',
+      `What are your main goals or success criteria for ${topic}?`,
+      `What key constraints (budget, time, or resources) apply to ${topic}?`,
+      'Who is the target audience or primary stakeholder?',
     ],
   };
 };
@@ -435,8 +479,8 @@ function App() {
         await sleep(artificialLatency / 3);
       }
 
-      // If risk rating is low, skip grounding and generate direct response
-      if (analysis.risk === 'low') {
+      // If risk rating is low, only bypass when prompt is genuinely trivial (greetings/static trivia/bypass test)
+      if (analysis.risk === 'low' && isTrivialLowRiskPrompt(promptToSubmit)) {
         await generateDirectNormalResponse(promptToSubmit, updatedMessages);
         return;
       }

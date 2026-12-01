@@ -28,8 +28,8 @@ Your job is to analyze the user's input prompt and determine whether it requires
      * A simple translation ("translate hello to Spanish")
      * A summary of text directly provided in the prompt ("summarize Hamlet in one paragraph")
      * A simple everyday food recipe ("quick recipe for scrambled eggs")
-3. Extracted assumptions (assumptions): For "high" risk queries, ALWAYS provide 2 to 4 specific implicit assumptions the AI would otherwise make blindly (tailored to the exact prompt). For "low" risk queries, return [].
-4. Missing context (missingContext): For "high" risk queries, ALWAYS provide 2 to 4 specific clarifying questions to ask the user so the final response is grounded in their real context (e.g., timeframe, perspective, budget, metrics, audience). For "low" risk queries, return [].
+3. Extracted assumptions (assumptions): Provide 2 to 4 specific implicit assumptions the AI would otherwise make blindly (tailored to the exact prompt). Always populate this for every non-greeting query. Only return [] for pure greetings or static 1-line trivia.
+4. Missing context (missingContext): Provide 2 to 4 specific clarifying questions to ask the user so the final response is grounded in their real context (e.g., timeframe, perspective, budget, goals, audience, constraints). Always populate this for every non-greeting query. Only return [] for pure greetings or static 1-line trivia.
 
 Return the result ONLY as a valid JSON object matching this exact structure:
 {
@@ -42,9 +42,9 @@ Return the result ONLY as a valid JSON object matching this exact structure:
 
   private readonly lowRiskIndicators = [
     'capital of', 'photosynthesis', 'what time is it', 'quick recipe',
-    'translate', 'summarize', 'scrambled eggs', 'hamlet', 'bypass',
-    'define', 'formula for', 'what is the capital', 'two sentences',
-    'in one paragraph', 'weather in'
+    'scrambled eggs', 'hamlet in one paragraph', 'bypass',
+    'formula for', 'what is the capital', 'two sentences',
+    "translate 'hello", 'translate "hello'
   ];
 
   private isTrivialLowRisk(prompt: string): boolean {
@@ -52,10 +52,13 @@ Return the result ONLY as a valid JSON object matching this exact structure:
     if (this.lowRiskIndicators.some(k => norm.includes(k))) {
       return true;
     }
+    if (norm.startsWith('translate ') && norm.length < 60) {
+      return true;
+    }
     return (
-      ['hi', 'hello', 'hey', 'thanks', 'thank you', 'ok', 'okay'].includes(norm) ||
-      norm.startsWith('hi ') || norm.startsWith('hi!') ||
-      norm.startsWith('hello ') || norm.startsWith('hello!') ||
+      ['hi', 'hello', 'hey', 'thanks', 'thank you', 'ok', 'okay', 'hii', 'hlo'].includes(norm) ||
+      norm.startsWith('hi ') || norm.startsWith('hi!') || norm.startsWith('hi,') ||
+      norm.startsWith('hello ') || norm.startsWith('hello!') || norm.startsWith('hello,') ||
       norm.startsWith('how are you') ||
       norm.startsWith('good morning') ||
       norm.length < 10
@@ -171,29 +174,12 @@ Return the result ONLY as a valid JSON object matching this exact structure:
     
     let risk: 'high' | 'low' = data.risk === 'low' ? 'low' : 'high';
 
-    const highRiskTaskTypes = new Set([
-      'analysis', 'financial-analysis', 'research', 'strategy',
-      'planning', 'decision-making', 'content-generation', 'recommendation'
-    ]);
-
-    const norm = prompt.toLowerCase().trim();
-    const highRiskKeywords = [
-      'email', 'manager', 'annual report', 'performance', 'report', 'strategy',
-      'budget', 'cloud', 'recruitment', 'engineer', 'hire', 'tokyo', 'skincare',
-      'mumbai', 'startup', 'expand', 'launch', 'proposal', 'contract',
-      'stock', 'share', 'falling', 'rising', 'market', 'invest', 'financial',
-      'financel', 'why ', 'reason', 'resion', 'compare', 'should i', 'should we',
-      'how to', 'plan', 'architecture', 'design'
-    ];
-
-    if (!this.isTrivialLowRisk(prompt)) {
-      if (
-        highRiskTaskTypes.has(taskType.toLowerCase()) ||
-        highRiskKeywords.some(k => norm.includes(k)) ||
-        (assumptions.length > 0 && missingContext.length > 0)
-      ) {
-        risk = 'high';
-      }
+    if (this.isTrivialLowRisk(prompt)) {
+      risk = 'low';
+      assumptions = [];
+      missingContext = [];
+    } else if (!['greeting', 'chitchat'].includes(taskType.toLowerCase()) || prompt.trim().length >= 15) {
+      risk = 'high';
     }
 
     if (risk === 'high' && (assumptions.length === 0 || missingContext.length === 0)) {
@@ -336,22 +322,56 @@ Return the result ONLY as a valid JSON object matching this exact structure:
       .replace(/[^a-zA-Z0-9\s]/g, '')
       .split(/\s+/)
       .filter(w => w.length > 2);
-    const stopWords = new Set(['the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help', 'some', 'need']);
+    const stopWords = new Set(['the', 'and', 'for', 'our', 'with', 'this', 'that', 'how', 'what', 'why', 'who', 'where', 'when', 'can', 'you', 'should', 'we', 'from', 'into', 'about', 'make', 'give', 'tell', 'help', 'explain', 'some', 'need']);
     const keywords = words.filter(w => !stopWords.has(w.toLowerCase()));
-    const topic = keywords.slice(0, 4).join(' ') || 'the requested objective';
+    const topic = keywords.slice(0, 4).join(' ') || 'this topic';
+
+    if (['code', 'script', 'api', 'bug', 'react', 'python', 'app', 'software', 'database', 'sql', 'error'].some(k => normalized.includes(k))) {
+      return {
+        taskType: 'analysis',
+        risk: 'high',
+        assumptions: [
+          `You want production-ready implementation guidance for ${topic}`,
+          `Standard modern dependencies and best practices apply to ${topic}`,
+          'No legacy compatibility restrictions block standard patterns'
+        ],
+        missingContext: [
+          `What tech stack, framework version, or runtime are you using for ${topic}?`,
+          'What specific constraints (performance, auth, scale) apply?',
+          'Do you want a minimal working snippet or full architecture?'
+        ]
+      };
+    }
+
+    if (['why', 'explain', 'tell me', 'what is', 'what are', 'compare', 'pros and cons', 'difference', 'reason', 'resion', 'about'].some(k => normalized.includes(k))) {
+      return {
+        taskType: 'research',
+        risk: 'high',
+        assumptions: [
+          `You are looking for a structured, balanced breakdown of ${topic}`,
+          `Current real-world factors and recent context should be highlighted for ${topic}`,
+          'A clear executive overview with practical takeaways is preferred over raw theory'
+        ],
+        missingContext: [
+          `What depth level do you prefer for ${topic} (beginner overview vs expert deep-dive)?`,
+          `Which specific angle or timeframe matters most for ${topic}?`,
+          'Are you applying this to a real decision or general research?'
+        ]
+      };
+    }
 
     return {
       taskType: 'strategy',
       risk: 'high',
       assumptions: [
-        `Organizational alignment and baseline capabilities exist for ${topic}`,
-        `Execution parameters will follow industry standards for ${topic}`,
-        'Sufficient technical and operational bandwidth is allocated to support execution'
+        `Baseline resources and capabilities exist to pursue ${topic}`,
+        `Recommendations should follow practical industry standards for ${topic}`,
+        'Execution should prioritize measurable, high-leverage outcomes'
       ],
       missingContext: [
-        `What is your target budget or capital constraint for ${topic}?`,
-        `What specific KPIs or deliverables define success for ${topic}?`,
-        'What is your primary milestone or delivery timeline?'
+        `What are your main goals or success criteria for ${topic}?`,
+        `What key constraints (budget, time, or resources) apply to ${topic}?`,
+        'Who is the target audience or primary stakeholder?'
       ]
     };
   }
